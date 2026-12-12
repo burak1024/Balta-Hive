@@ -50,7 +50,7 @@ nano .env                     # PANEL_PASSWORD girin
 sudo systemctl start balta
 ```
 
-Tarayıcıdan `http://<pi-ip>:8080` adresini açın (kullanıcı adı `balta`, şifre `.env` içindeki `PANEL_PASSWORD`).
+Tarayıcıdan `http://<pi-ip>:8080` adresini açın (kullanıcı adı `balta`, şifre `.env` içindeki `PANEL_PASSWORD`). Panel kendi giriş sayfasını açar; giriş o tarayıcıda 30 gün hatırlanır, sağ üstteki **Çıkış** ile kapatılır. Şifre değişirse veya kullanıcı silinirse açık oturumlar da kapanır.
 
 1. Panelde çıkan **QR kodunu** Balta'nın telefonundan okutun: *WhatsApp → Ayarlar → Bağlı cihazlar → Cihaz bağla*.
    (QR okutamıyorsanız `.env` içine `WA_PAIR_PHONE=905xxxxxxxxx` yazıp yeniden başlatın; panelde 8 haneli kod çıkar.)

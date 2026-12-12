@@ -34,6 +34,78 @@ export function startWeb({ processPending, live = {} }) {
   };
   const safeEq = (a, b) => a.length === b.length && crypto.timingSafeEqual(Buffer.from(a), Buffer.from(b));
 
+  // ---------- Giriş sayfası ve oturum çerezi ----------
+  // Tarayıcının açılır şifre penceresi yerine normal bir giriş sayfası. Böylece şifre penceresi
+  // göstermeyen tarayıcılarda (ör. uygulama içi tarayıcılar) da panel açılır.
+  // Çerez imzalıdır; içinde şifre yoktur. Şifre değişirse veya kullanıcı silinirse oturum geçersiz olur.
+  let sessionSecret = store.getSetting('oturum_gizli');
+  if (!sessionSecret) { sessionSecret = crypto.randomBytes(32).toString('hex'); store.setSetting('oturum_gizli', sessionSecret); }
+  const SESSION_DAYS = 30;
+  const b64u = (s) => Buffer.from(s).toString('base64url');
+  const sign = (data) => crypto.createHmac('sha256', sessionSecret).update(data).digest('base64url');
+  const fingerprint = (secret) => crypto.createHash('sha256').update(String(secret)).digest('hex').slice(0, 16);
+  const getCookie = (req, name) => (req.headers.cookie || '').split(/;\s*/).find((c) => c.startsWith(name + '='))?.slice(name.length + 1);
+  function makeSession(user) {
+    const data = b64u(JSON.stringify({ u: user.name, m: user.main ? 1 : 0, e: Date.now() + SESSION_DAYS * 864e5, f: fingerprint(user.main ? pass : store.getUser(user.name)?.pass_hash) }));
+    return `${data}.${sign(data)}`;
+  }
+  function readSession(req) {
+    const c = getCookie(req, 'balta_oturum');
+    if (!c || !c.includes('.')) return null;
+    const [data, sig] = c.split('.');
+    const want = sign(data);
+    if (!sig || sig.length !== want.length || !crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(want))) return null;
+    let s; try { s = JSON.parse(Buffer.from(data, 'base64url').toString()); } catch { return null; }
+    if (!s || s.e < Date.now()) return null;
+    if (s.m) return pass && s.f === fingerprint(pass) ? { name: s.u, role: 'admin', main: true } : null;
+    const dbUser = store.getUser(s.u);
+    if (!dbUser || s.f !== fingerprint(dbUser.pass_hash)) return null;
+    return { id: dbUser.id, name: dbUser.username, role: dbUser.role }; // rol her istekte güncel okunur
+  }
+  function checkLogin(u, p) {
+    const dbUser = u && store.getUser(u);
+    if (dbUser && checkSecret(p, dbUser.pass_hash)) return { id: dbUser.id, name: dbUser.username, role: dbUser.role };
+    // Ana şifre her zaman Admin girişi sağlar (aynı adda bir panel kullanıcısı olsa bile)
+    if (pass && safeEq(String(p), pass)) return { name: u || 'balta', role: 'admin', main: true };
+    return null;
+  }
+  const loginPage = (err = '', u = '') => `<!doctype html><html lang="tr"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Balta Hive · Giriş</title>
+<style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#0f1115;color:#e8e8e8;font:16px system-ui,sans-serif}
+form{width:min(340px,90vw);background:#181b22;border:1px solid #2a2f3a;border-top:3px solid #f5a623;border-radius:12px;padding:26px}
+h1{margin:0 0 4px;font-size:22px;display:flex;align-items:center;gap:10px}h1 img{height:34px}p.s{margin:0 0 18px;color:#9aa0aa;font-size:13px}
+label{display:block;font-size:13px;color:#9aa0aa;margin:12px 0 4px}input{width:100%;box-sizing:border-box;padding:11px 12px;border-radius:8px;border:1px solid #2a2f3a;background:#0f1115;color:#e8e8e8;font-size:16px}
+button{margin-top:18px;width:100%;padding:12px;border:0;border-radius:8px;background:#f5a623;color:#111;font-weight:700;font-size:16px;cursor:pointer}
+.e{margin-top:12px;color:#ff6b6b;font-size:14px}</style></head><body>
+<form method="post" action="/giris"><h1><img src="/img/balta-simge.png" alt="">Balta Hive</h1><p class="s">Balta Robotics · FRC 10213</p>
+<label for="u">Kullanıcı adı</label><input id="u" name="u" autocomplete="username" value="${String(u).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c])}" autofocus>
+<label for="p">Şifre</label><input id="p" name="p" type="password" autocomplete="current-password">
+<button>Giriş yap</button>${err ? `<div class="e">${err}</div>` : ''}</form></body></html>`;
+
+  // Yanlış şifre denemelerini sınırla (IP başına 10 deneme, sonra 5 dakika bekleme)
+  const loginFails = new Map();
+  app.get('/giris', (req, res) => res.type('html').send(loginPage()));
+  app.post('/giris', express.urlencoded({ extended: false }), (req, res) => {
+    const ip = req.socket.remoteAddress || '?';
+    const f = loginFails.get(ip) || { n: 0, until: 0 };
+    if (Date.now() < f.until) return res.status(429).type('html').send(loginPage('Çok fazla hatalı deneme. 5 dakika sonra tekrar deneyin.', req.body?.u));
+    const user = pass ? checkLogin(String(req.body?.u || '').trim(), String(req.body?.p || '')) : null;
+    if (!user) {
+      if (++f.n >= 10) { f.n = 0; f.until = Date.now() + 5 * 60_000; }
+      loginFails.set(ip, f);
+      return res.status(401).type('html').send(loginPage('Kullanıcı adı veya şifre yanlış.', req.body?.u));
+    }
+    loginFails.delete(ip);
+    res.setHeader('Set-Cookie', `balta_oturum=${makeSession(user)}; Max-Age=${SESSION_DAYS * 86400}; Path=/; HttpOnly; SameSite=Strict`);
+    res.redirect(303, '/');
+  });
+  app.post('/cikis', (req, res) => {
+    res.setHeader('Set-Cookie', 'balta_oturum=; Max-Age=0; Path=/; HttpOnly; SameSite=Strict');
+    res.json({ ok: true });
+  });
+  // Giriş sayfasındaki logo şifresiz görünsün
+  app.use('/img', express.static(path.join(__dirname, '..', 'public', 'img')));
+
   // Kim giriş yaptı? req.user = { name, role }
   //  - Ana hesap (.env'deki PANEL_PASSWORD): admin
   //  - Panel kullanıcıları: admin / workshop_admin / izleyici
@@ -44,18 +116,20 @@ export function startWeb({ processPending, live = {} }) {
       req.user = { name: 'Ekran', role: 'ekran' };
       return next();
     }
+    // Giriş yapılmışsa o geçerli (aynı tarayıcıda eski bir ekran çerezi olsa bile)
+    const sess = pass && readSession(req);
+    if (sess) { req.user = sess; return next(); }
     if (keyOk(cookieKey(req))) { req.user = { name: 'Ekran', role: 'ekran' }; return next(); }
     if (!pass) { req.user = { name: 'balta', role: 'admin' }; return next(); }
+    // Eski yöntem (Authorization: Basic) de çalışmaya devam eder
     const [type, b64] = (req.headers.authorization || '').split(' ');
     if (type === 'Basic') {
       const cred = Buffer.from(b64 || '', 'base64').toString();
-      const u = cred.slice(0, cred.indexOf(':')), p = cred.slice(cred.indexOf(':') + 1);
-      const dbUser = u && store.getUser(u);
-      if (dbUser && checkSecret(p, dbUser.pass_hash)) { req.user = { id: dbUser.id, name: dbUser.username, role: dbUser.role }; return next(); }
-      // Ana şifre her zaman Admin girişi sağlar (aynı adda bir panel kullanıcısı olsa bile)
-      if (safeEq(p, pass)) { req.user = { name: u || 'balta', role: 'admin', main: true }; return next(); }
+      const user = checkLogin(cred.slice(0, cred.indexOf(':')), cred.slice(cred.indexOf(':') + 1));
+      if (user) { req.user = user; return next(); }
     }
-    res.set('WWW-Authenticate', 'Basic realm="Balta"').status(401).send('Giriş gerekli');
+    if (req.method === 'GET' && !req.path.startsWith('/api')) return res.redirect(302, '/giris');
+    res.status(401).json({ error: 'Giriş gerekli', giris: '/giris' });
   });
   if (!pass) console.warn('[UYARI] PANEL_PASSWORD tanımlı değil, panel şifresiz açık.');
 
