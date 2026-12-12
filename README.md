@@ -178,6 +178,11 @@ Balta Hive bilgisayarda çalışan yerel bir model kullanır (Ollama). Kurulum b
 - **Kural modu (`qwen2.5:3b`):** Raspberry Pi gibi zayıf cihazlar için. Küçük model + Türkçe kalıp kuralları.
 - **Öğrenir:** Paneldeki **👍 Doğru / ✎ Düzelt** ile öğretilen örnekler benzer mesajlarda örnek alınır. Yeterli örnek birikince model gerçekten eğitilebilir: [egitim/README.md](egitim/README.md).
 
+## Günün özeti, minimum stok ve "Balta'ya sor"
+- **☀️ Günün özeti:** Panel sekmesinin üstünde bugünün yeni acilleri, çözülenler, bugünkü ve geciken işler, alınanlar ve azalan stok. Pi ekranında tek satırlık şerit olarak görünür.
+- **⚖ Minimum stok:** Stok satırındaki ⚖ düğmesiyle "en az kaç tane olsun" yazın. Ürün o sayıya ya da altına düşünce kendiliğinden **Alınacaklar**a eklenir.
+- **💬 Balta'ya sor:** "kaç NEO motor kaldı?", "bu hafta ne var?", "geciken iş var mı?" gibi sorular. Balta kayıtlara bakarak cevap verir, hiçbir şeyi değiştirmez ve gruba bir şey yazmaz. Kayıtta olmayan şeyi uydurmaması istenir ama küçük model ara sıra yanılabilir; önemli kararlarda listeye bakın.
+
 ## Yapılacaklar ve son tarihler
 
 - Gruba yazılan "cumaya kadar", "yarın sabah", "haftaya salı", "15 aralık", "saat 5'e kadar", "3 gün içinde", "ay sonuna kadar" gibi ifadeler son tarih olur. Tarih hesabı kodda yapılır, model gün saymakta yanılsa bile tarih doğru çıkar.

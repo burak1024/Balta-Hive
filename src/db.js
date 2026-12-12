@@ -106,6 +106,8 @@ if (!mcols.includes('sender_alt')) db.exec('ALTER TABLE messages ADD COLUMN send
 const tcols = db.prepare('PRAGMA table_info(todos)').all().map((c) => c.name);
 if (!tcols.includes('due')) db.exec('ALTER TABLE todos ADD COLUMN due TEXT');
 // Öğrenme: modelin her mesaj için verdiği yanıt ve ekibin onayladığı/düzelttiği örnekler
+const scols = db.prepare('PRAGMA table_info(stock)').all().map((c) => c.name);
+if (!scols.includes('min_qty')) db.exec('ALTER TABLE stock ADD COLUMN min_qty REAL');
 if (!mcols.includes('ai_ctx')) db.exec('ALTER TABLE messages ADD COLUMN ai_ctx TEXT');
 if (!mcols.includes('ai_out')) db.exec('ALTER TABLE messages ADD COLUMN ai_out TEXT');
 db.exec(`CREATE TABLE IF NOT EXISTS examples (
@@ -248,6 +250,33 @@ export function applyStock({ item, change, quantity, unit, note }) {
               ON CONFLICT(item) DO UPDATE SET quantity = excluded.quantity,
               unit = COALESCE(excluded.unit, stock.unit), note = COALESCE(excluded.note, stock.note),
               updated_at = excluded.updated_at`).run(item, q, unit || null, note || null, now());
+}
+export const getStock = (item) => db.prepare('SELECT * FROM stock WHERE item = ? COLLATE NOCASE').get(item);
+export const setStockMin = (id, min) => db.prepare('UPDATE stock SET min_qty = ? WHERE id = ?').run(min ?? null, id);
+// Minimumun altına düşen ürünü alınacaklara ekler (zaten listedeyse eklemez). Eklendiyse true döner.
+export function lowStockToBuy(groupJid, item) {
+  const s = getStock(item);
+  if (!s || s.min_qty == null || s.quantity == null || s.quantity > s.min_qty) return false;
+  if (db.prepare("SELECT 1 FROM purchases WHERE status = 'alinacak' AND item = ? COLLATE NOCASE").get(s.item)) return false;
+  addToBuy(groupJid, { item: s.item, note: `otomatik: stokta ${s.quantity} ${s.unit || ''} kaldı (en az ${s.min_qty})`.replace(/\s+/g, ' ') });
+  return true;
+}
+// Günün özeti (İstanbul saatiyle bugün)
+export function daySummary() {
+  const d = new Date(new Date().toLocaleString('en-US', { timeZone: 'Europe/Istanbul' }));
+  const start = Date.now() - ((d.getHours() * 60 + d.getMinutes()) * 60 + d.getSeconds()) * 1000;
+  const today = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Istanbul' }).format(new Date());
+  const q = (sql, ...a) => db.prepare(sql).all(...a);
+  return {
+    acil_yeni: q('SELECT id, title FROM emergencies WHERE created_at >= ?', start),
+    acil_cozulen: q("SELECT id, title FROM emergencies WHERE resolved_at >= ?", start),
+    is_yapilan: q("SELECT id, text FROM todos WHERE status = 'yapildi' AND done_at >= ?", start),
+    is_bugun: q("SELECT id, text, due FROM todos WHERE status = 'acik' AND substr(due, 1, 10) = ?", today),
+    is_geciken: q("SELECT id, text, due FROM todos WHERE status = 'acik' AND due IS NOT NULL AND substr(due, 1, 10) < ?", today),
+    alinan: q("SELECT id, item, quantity FROM purchases WHERE status = 'alindi' AND done_at >= ?", start),
+    az_stok: q('SELECT id, item, quantity, unit, min_qty FROM stock WHERE quantity = 0 OR (min_qty IS NOT NULL AND quantity IS NOT NULL AND quantity <= min_qty)'),
+    mesaj: db.prepare('SELECT COUNT(*) n FROM messages WHERE ts >= ?').get(start).n,
+  };
 }
 export const deleteStock = (id) => db.prepare('DELETE FROM stock WHERE id = ?').run(id);
 

@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import * as store from './db.js';
 import { parseDeadline, dueString, cleanDue, dueLabel } from './tarih.js';
 import { wa, refreshGroups } from './whatsapp.js';
-import { validateOutput, trainingRecord } from './ai.js';
+import { validateOutput, trainingRecord, askBalta } from './ai.js';
 import fs from 'node:fs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -69,6 +69,7 @@ export function startWeb({ processPending, live = {} }) {
     if (store.CONTROL_ROLES.includes(role)) return next();
     if (role === 'ekran' && SCREEN_OK.some((r) => r.test(req.originalUrl.split('?')[0]))) return next();
     if (role !== 'ekran' && OWNER_OK.test(req.originalUrl)) return next();
+    if (role && role !== 'ekran' && req.originalUrl.split('?')[0] === '/api/sor') return next(); // soru sormak bir şey değiştirmez
     res.status(403).json({ error: 'Bu işlem için Admin veya Workshop Admin yetkisi gerekiyor.' });
   });
 
@@ -90,6 +91,7 @@ export function startWeb({ processPending, live = {} }) {
       groups: store.listGroups(),
       messages: store.recentMessages(80),
       learn: store.exampleStats(),
+      ozet: store.daySummary(),
     });
   });
 
@@ -134,6 +136,25 @@ export function startWeb({ processPending, live = {} }) {
   app.post('/api/emergencies/:id/resolve', (req, res) => { store.resolveEmergency(id(req), 'Panelden kapatıldı'); res.json({ ok: true }); });
   app.post('/api/purchases/:id/status', (req, res) => { store.setPurchaseStatus(id(req), req.body.status === 'alindi' ? 'alindi' : 'alinacak'); res.json({ ok: true }); });
   app.delete('/api/purchases/:id', (req, res) => { store.deletePurchase(id(req)); res.json({ ok: true }); });
+  // Minimum stok: altına düşünce ürün alınacaklara kendiliğinden girer
+  app.post('/api/stock/:id/min', (req, res) => {
+    const raw = req.body?.min;
+    const min = raw === '' || raw == null ? null : Number(String(raw).replace(',', '.'));
+    if (min != null && (!Number.isFinite(min) || min < 0)) return res.status(400).json({ error: 'Geçerli bir sayı girin (boş bırakırsanız sınır kalkar).' });
+    store.setStockMin(id(req), min);
+    const s = store.listStock().find((x) => x.id === id(req));
+    if (s && store.lowStockToBuy(null, s.item)) store.addLog(null, 'alinacak', `🛒 ${s.item} (stok azaldı, otomatik)`);
+    res.json({ ok: true });
+  });
+  // Balta'ya sor: kayıtlara bakarak cevap verir, hiçbir şeyi değiştirmez
+  let asking = false;
+  app.post('/api/sor', async (req, res) => {
+    const soru = String(req.body?.soru || '').trim();
+    if (!soru) return res.status(400).json({ error: 'Bir soru yazın.' });
+    if (asking) return res.status(429).json({ error: 'Balta başka bir soruyu yanıtlıyor, birkaç saniye sonra tekrar deneyin.' });
+    asking = true;
+    try { res.json({ cevap: await askBalta(soru) }); } catch (e) { res.status(500).json({ error: e.message }); } finally { asking = false; }
+  });
   app.delete('/api/stock/:id', (req, res) => { store.deleteStock(id(req)); res.json({ ok: true }); });
   // Yapılacaklar: elle ekle (bilgisayardan), yapıldı işaretle (bilgisayar veya Pi ekranı), sil
   app.post('/api/todos', (req, res) => {

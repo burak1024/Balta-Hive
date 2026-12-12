@@ -50,6 +50,25 @@
   nav button.on { background:var(--card); color:var(--text); }
   main { padding:16px 18px; max-width:1200px; margin:0 auto; }
   .grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(320px, 1fr)); gap:14px; }
+  .ust { display:grid; grid-template-columns:2fr 1fr; gap:14px; margin-bottom:14px; }
+  @media (max-width:800px) { .ust { grid-template-columns:1fr; } }
+  .oz { display:flex; flex-wrap:wrap; gap:8px; margin-top:4px; }
+  .oz span { background:var(--bg); border:1px solid var(--line); border-radius:8px; padding:6px 10px; font-size:14px; }
+  .oz span.kotu { border-color:#c0392b; color:#ff8a80; }
+  .oz span.iyi { border-color:#2e7d32; color:#a5d6a7; }
+  .ozliste { font-size:13px; color:var(--muted); margin-top:8px; line-height:1.6; }
+  #sorform { display:flex; gap:8px; margin-top:6px; }
+  #sorform input { flex:1; }
+  #sorcevap { margin-top:10px; white-space:pre-wrap; line-height:1.5; }
+  #sorcevap.bekle { color:var(--muted); }
+  .qty.az { background:#7a4b00; }
+  .minbtn { font-size:12px; padding:2px 6px; }
+  #ozetline { display:none; }
+  body.kiosk .ust { display:none; }
+  body.kiosk #ozetline { display:flex; flex:none; gap:6px; padding:2px 8px; font-size:14px; overflow:hidden; white-space:nowrap; }
+  body.kiosk #ozetline span { border:1px solid var(--line); border-radius:6px; padding:1px 7px; }
+  body.kiosk #ozetline span.kotu { border-color:#c0392b; color:#ff8a80; }
+  body.kiosk .minbtn { display:none; }
   section { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:14px; }
   section h2 { margin:0 0 10px; font-size:15px; display:flex; justify-content:space-between; align-items:center; }
   .count { color:var(--muted); font-weight:400; font-size:13px; }
@@ -194,11 +213,19 @@
   <button data-t="gruplar"><span class="l">Gruplar</span><span class="s">Gruplar</span></button>
   <button data-t="yetki"><span class="l">🛡 Yetkililer</span><span class="s">Yetkililer</span></button>
 </nav>
+<div id="ozetline"></div>
 <main>
   <div id="qrbox" class="hidden"></div>
   <section id="ownersetup" class="hidden owner"></section>
   <section id="owner" class="hidden owner"></section>
 
+  <div data-p="panel" class="ust">
+    <section id="ozet"></section>
+    <section id="sor"><h2>💬 Balta'ya sor</h2>
+      <form id="sorform" onsubmit="event.preventDefault(); sor()"><input id="soru" maxlength="400" placeholder="örn. kaç tane NEO motor var? bu hafta ne yapılacak?" autocomplete="off"><button class="btn">Sor</button></form>
+      <div id="sorcevap" class="sub">Kayıtlara bakarak cevap verir, hiçbir şeyi değiştirmez.</div>
+    </section>
+  </div>
   <div data-p="panel" class="grid">
     <section id="acil"></section>
     <section id="durum"></section>
@@ -244,6 +271,38 @@ const dueInfo = (due) => {
   const label = `${GUN[new Date(y, mo - 1, dd).getDay()]} ${dd} ${AY[mo - 1]}${tm ? ' ' + tm : ''}`;
   return { late: ms < 0, soon: ms >= 0 && days <= 1, text: `⏰ ${label} · ${rel}` };
 };
+async function sor() {
+  const q = $('#soru').value.trim(); if (!q) return;
+  const box = $('#sorcevap'); box.className = 'bekle'; box.textContent = '🧠 Düşünüyor...';
+  try {
+    const r = await fetch('/api/sor', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ soru: q }) });
+    const j = await r.json(); box.className = ''; box.textContent = j.cevap || ('⚠ ' + (j.error || 'Cevap alınamadı'));
+  } catch (e) { box.className = ''; box.textContent = '⚠ ' + e.message; }
+}
+const setMin = (id, item, cur) => {
+  const v = prompt(`${item}: en az kaç tane olsun? Altına düşünce alınacaklara kendiliğinden eklenir. Sınırı kaldırmak için boş bırakın:`, cur ?? '');
+  if (v !== null) api(`/api/stock/${id}/min`, 'POST', { min: v.trim() });
+};
+function renderOzet(o) {
+  if (!o) return;
+  const late = o.is_geciken.length, low = o.az_stok.length;
+  const chips = [
+    [`🚨 ${o.acil_yeni.length} yeni acil`, o.acil_yeni.length ? 'kotu' : ''],
+    [`✅ ${o.acil_cozulen.length} çözüldü`, o.acil_cozulen.length ? 'iyi' : ''],
+    [`📅 ${o.is_bugun.length} iş bugün`, ''],
+    [`⏰ ${late} geciken`, late ? 'kotu' : ''],
+    [`☑ ${o.is_yapilan.length} yapıldı`, o.is_yapilan.length ? 'iyi' : ''],
+    [`✔ ${o.alinan.length} alındı`, ''],
+    [`📦 ${low} az stok`, low ? 'kotu' : ''],
+    [`💬 ${o.mesaj} mesaj`, ''],
+  ];
+  const span = ([t, c]) => `<span class="${c}">${t}</span>`;
+  const list = (title, arr, f) => arr.length ? `<div><b>${title}:</b> ${arr.slice(0, 6).map(f).map(esc).join(' · ')}${arr.length > 6 ? ' …' : ''}</div>` : '';
+  $('#ozet').innerHTML = '<h2>☀️ Günün özeti</h2><div class="oz">' + chips.map(span).join('') + '</div><div class="ozliste">'
+    + list('Geciken', o.is_geciken, (t) => t.text) + list('Bugün', o.is_bugun, (t) => t.text + (t.due.includes('T') ? ' ' + t.due.slice(11) : ''))
+    + list('Az stok', o.az_stok, (x) => `${x.item} (${x.quantity === 0 ? 'bitti' : x.quantity + ' ' + (x.unit || '')})`) + list('Yapıldı', o.is_yapilan, (t) => t.text) + '</div>';
+  $('#ozetline').innerHTML = ['☀️ Bugün:', ...chips.filter((c, i) => [0, 2, 3, 6].includes(i)).map(span)].map((x) => x.startsWith('<') ? x : `<b>${x}</b>`).join('');
+}
 const setDue = (id, cur) => {
   const v = prompt('Son tarih (örn. 14.12 17:00, yarın, cuma, haftaya salı). Kaldırmak için boş bırakın:', cur ? cur.replace('T', ' ') : '');
   if (v !== null) api(`/api/todos/${id}/due`, 'POST', { text: v });
@@ -325,6 +384,7 @@ const ROLE_NAMES = { admin: 'Admin', workshop_admin: 'Workshop Admin', izleyici:
 let ME = {};
 const canControl = () => ['admin', 'workshop_admin'].includes(ME.role);
 function render(s) {
+  renderOzet(s.ozet);
   ME = s.me || {};
   document.body.classList.toggle('ro', !KIOSK && !canControl());
   $('#me').innerHTML = ME.name ? `👤 ${esc(ME.name)} · <b>${ROLE_NAMES[ME.role] || esc(ME.role)}</b>` : '';
@@ -362,7 +422,8 @@ function render(s) {
 
   $('#stok').innerHTML = head('📦 Stok', s.stock.length) + (s.stock.length
     ? s.stock.map((x) => `<div class="row"><div class="main">${esc(x.item)}<div class="sub">${esc(x.note)} ${ago(x.updated_at)}</div></div>
-        <span class="qty ${x.quantity === 0 ? 'zero' : ''}">${x.quantity === 0 ? 'BİTTİ' : (x.quantity ?? '?') + ' ' + esc(x.unit || '')}</span>
+        <span class="qty ${x.quantity === 0 ? 'zero' : (x.min_qty != null && x.quantity != null && x.quantity <= x.min_qty ? 'az' : '')}" title="${x.min_qty != null ? 'en az ' + x.min_qty : ''}">${x.quantity === 0 ? 'BİTTİ' : (x.quantity ?? '?') + ' ' + esc(x.unit || '')}${x.min_qty != null ? ' <small>/ en az ' + x.min_qty + '</small>' : ''}</span>
+        <button class="btn minbtn adm-only" title="Minimum stok" onclick="setMin(${x.id}, ${esc(JSON.stringify(x.item))}, ${x.min_qty ?? 'null'})">⚖</button>
         <button class="x" title="Sil" onclick="confirm('Silinsin mi?') && api('/api/stock/${x.id}','DELETE')">×</button></div>`).join('')
     : empty('Henüz stok kaydı yok'));
 

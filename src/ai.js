@@ -1,7 +1,7 @@
 // Balta - Mesajları yapay zekâ ile analiz edip yapılandırılmış güncellemeler çıkarır
 // Varsayılan: Pi üzerinde ÜCRETSİZ yerel model (Ollama). İsteğe bağlı: Claude API (AI_PROVIDER=claude).
 import { fixTypos, fold, lev } from './yazim.js';
-import { calendarText, parseDeadline, dueString, cleanDue, dueLabel } from './tarih.js';
+import { calendarText, parseDeadline, dueString, cleanDue, dueLabel, nowParts } from './tarih.js';
 import { z } from 'zod';
 import * as store from './db.js';
 import { spawn } from 'node:child_process';
@@ -887,6 +887,8 @@ export function apply(groupJid, u) {
   for (const e of u.emergencies_resolved) { store.resolveEmergency(e.id, e.note); done.push(['cozuldu', `✅ Acil #${e.id} çözüldü: ${e.note}`]); }
   for (const s of u.status_updates) { store.upsertStatus(groupJid, s); done.push(['durum', `${s.subject}: ${s.state}`]); }
   for (const s of u.stock_updates) { store.applyStock(s); done.push(['stok', `${s.item} (${s.change}${s.quantity != null ? ' ' + s.quantity : ''})`]); }
+  // Minimumun altına düşen ürünler kendiliğinden alınacaklara girer
+  for (const s of u.stock_updates) if (!u.to_buy.some((p) => sameItem(p.item, s.item)) && store.lowStockToBuy(groupJid, s.item)) done.push(['alinacak', `🛒 ${s.item} (stok azaldı, otomatik)`]);
   for (const p of u.to_buy) { store.addToBuy(groupJid, p); done.push(['alinacak', `🛒 ${p.item}${p.quantity ? ' x' + p.quantity : ''}`]); }
   for (const td of u.todos_new || []) { if (store.addTodo(groupJid, td)) done.push(['gorev', `📝 Yapılacak: ${td.text}${td.due ? ' — son tarih: ' + dueLabel(td.due) : ''}`]); }
   for (const td of u.todos_due || []) { store.setTodoDue(td.id, td.due); done.push(['gorev', `⏰ ${td.text}: son tarih ${td.due ? dueLabel(td.due) : 'kaldırıldı'}`]); }
@@ -907,4 +909,47 @@ export function apply(groupJid, u) {
   for (const n of u.notes || []) done.push(['bilgi', n]);
   for (const [kind, text] of done) store.addLog(groupJid, kind, text);
   return done;
+}
+
+// ---------- Balta'ya sor: kayıtlara dayanarak soru yanıtlar (sadece okur, hiçbir şey değiştirmez) ----------
+const Cevap = z.object({ cevap: z.string() });
+const SOR_SYSTEM = `Sen "Balta Hive"sın: Balta Robotics (FRC robotik takımı) atölyesinin kayıt asistanı. Sana sistemdeki güncel kayıtlar ve bir soru verilir.
+Soruyu SADECE bu kayıtlara bakarak, kısa ve doğal Türkçe ile yanıtla (en fazla 4 cümle ya da kısa bir liste). Kayıtlarda olmayan bir şeyi uydurma; bilgi yoksa "Kayıtlarda bu bilgi yok." de.
+Tarihleri kendin hesaplama: her işin yanında "GECİKTİ", "BUGÜN", "YARIN", "N gün sonra" gibi hazır etiketler var, onları kullan. Bölüm adlarını ve süslü parantezleri cevaba yazma.
+Yorum, tahmin ya da tavsiye ekleme; sadece kayıtlarda yazanı söyle. Kayıtta miktar yoksa miktar söyleme. Soru alınacakları soruyorsa sadece ALINACAKLAR listesine bak.`;
+const SOR_SHOTS = [
+  { role: 'user', content: 'BUGÜN: Çarşamba 4 Mart 2026, saat 15:00\n\nYAPILACAKLAR:\n- Şasiyi kaynakla — Ali (son tarih 3 Mart Salı; GECİKTİ: süresi 1 gün önce doldu)\n- Sunum provası (son tarih 4 Mart Çarşamba 17:00; BUGÜN)\n\nSTOK:\n- Somun: elde 50 adet var\n\nSORU: bugün ne var' },
+  { role: 'assistant', content: JSON.stringify({ cevap: 'Bugün saat 17:00\'de sunum provası var. Ayrıca Ali\'nin şasi kaynağı 1 gün gecikti.' }) },
+  { role: 'user', content: 'BUGÜN: Çarşamba 4 Mart 2026, saat 15:00\n\nSTOK:\n- Somun: elde 50 adet var\n- Pil: elde 7 adet var (azaldı)\n- Lehim teli: HİÇ KALMADI\n\nALINACAKLAR:\n- Pil\n\nSORU: kaç somun var, pil durumu ne' },
+  { role: 'assistant', content: JSON.stringify({ cevap: 'Stokta 50 adet somun var. Pil azaldı, elde 7 adet kaldı ve alınacaklar listesinde.' }) },
+];
+const gunFark = (due, now) => {
+  const t = nowParts(now); const [y, m, d] = due.slice(0, 10).split('-').map(Number);
+  return Math.round((Date.UTC(y, m - 1, d) - Date.UTC(t.y, t.m - 1, t.d)) / 864e5);
+};
+const relLabel = (n) => (n < 0 ? `GECİKTİ: süresi ${-n} gün önce doldu` : n === 0 ? 'BUGÜN' : n === 1 ? 'YARIN' : `${n} gün sonra`);
+export async function askBalta(question) {
+  if (PROVIDER !== 'ollama') throw new Error('Balta\'ya sor sadece yerel modelle çalışır');
+  const st = { stock: store.listStock(), todos: store.listTodos(), buy: store.listPurchases(), statuses: store.listStatuses(), open: store.openEmergencies() };
+  const now = new Date(), t = nowParts(now);
+  const GUN = ['Pazar', 'Pazartesi', 'Salı', 'Çarşamba', 'Perşembe', 'Cuma', 'Cumartesi'];
+  const AY = ['Ocak', 'Şubat', 'Mart', 'Nisan', 'Mayıs', 'Haziran', 'Temmuz', 'Ağustos', 'Eylül', 'Ekim', 'Kasım', 'Aralık'];
+  const bugun = `${GUN[new Date(Date.UTC(t.y, t.m - 1, t.d)).getUTCDay()]} ${t.d} ${AY[t.m - 1]} ${t.y}, saat ${String(t.hh).padStart(2, '0')}:${String(t.mm).padStart(2, '0')}`;
+  const todoLine = (x) => `- ${x.text}${x.person ? ' — ' + x.person : ''}${x.due ? ` (son tarih ${dueLabel(x.due)}; ${relLabel(gunFark(x.due, now))})` : ''}`;
+  const open = st.todos.filter((x) => x.status !== 'yapildi'), doneT = st.todos.filter((x) => x.status === 'yapildi').slice(0, 15);
+  const ctx = [
+    `BUGÜN: ${bugun}`,
+    `AÇIK ACİL DURUMLAR:\n${st.open.map((e) => `- ${e.title} (${e.severity})`).join('\n') || '(yok)'}`,
+    `YAPILACAKLAR:\n${open.slice(0, 50).map(todoLine).join('\n') || '(yok)'}`,
+    `YAKINDA YAPILMIŞ İŞLER:\n${doneT.map((x) => '- ' + x.text).join('\n') || '(yok)'}`,
+    `ALINACAKLAR:\n${st.buy.filter((p) => p.status === 'alinacak').slice(0, 40).map((p) => `- ${p.item}${p.quantity ? ' ' + p.quantity : ''}${p.person ? ' — ' + p.person : ''}`).join('\n') || '(yok)'}`,
+    `ALINANLAR:\n${st.buy.filter((p) => p.status === 'alindi').slice(0, 30).map((p) => `- ${p.item}${p.quantity ? ' ' + p.quantity : ''}${p.person ? ' — ' + p.person : ''}`).join('\n') || '(yok)'}`,
+    `STOK:\n${st.stock.map((s) => `- ${s.item}: ${s.quantity === 0 ? 'HİÇ KALMADI' : s.quantity == null ? 'miktar bilinmiyor' : 'elde ' + s.quantity + ' ' + (s.unit || '') + ' var'}${s.min_qty != null && s.quantity > 0 && s.quantity <= s.min_qty ? ' (azaldı)' : ''}`).join('\n') || '(yok)'}`,
+    `DURUMLAR:\n${st.statuses.slice(0, 40).map((s) => `- ${s.subject}: ${s.state}`).join('\n') || '(yok)'}`,
+    `SORU: ${String(question).slice(0, 400)}`,
+  ].join('\n\n');
+  const raw = await ollamaChat(SOR_SYSTEM, ctx, z.toJSONSchema(Cevap), SOR_SHOTS, Number(process.env.OLLAMA_CTX || 8192));
+  const r = Cevap.safeParse(raw);
+  if (!r.success) throw new Error('Model geçerli bir cevap vermedi');
+  return r.data.cevap.replace(/\{[A-ZÇĞİÖŞÜ ]+\}\s*/g, '').trim();
 }
